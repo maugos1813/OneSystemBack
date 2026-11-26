@@ -12,13 +12,14 @@ vi.mock("../../src/db/client.js", async () => {
 const clientModule = (await import("../../src/db/client.js")) as unknown as { db: ReturnType<typeof drizzle>; __pg: PGlite };
 const { default: Fastify } = await import("fastify");
 const { default: jwt } = await import("@fastify/jwt");
-const { registerRealtimeGateway } = await import("../../src/realtime/gateway.js");
+const { registerRealtimeGateway, publishPosition } = await import("../../src/realtime/gateway.js");
 const { ACCESS_TOKEN_TTL } = await import("../../src/services/userSession.service.js");
 const sessions = await import("../../src/services/userSession.service.js");
 const schema = await import("../../src/db/schema/index.js");
 const { db } = clientModule;
 
-let app: ReturnType<typeof Fastify> & { injectWS: (path: string) => Promise<{ readyState: number; terminate: () => void }> };
+type TestSocket = { readyState: number; terminate: () => void; send: (data: string) => void; on: (event: "message", listener: (data: Buffer) => void) => void };
+let app: ReturnType<typeof Fastify> & { injectWS: (path: string) => Promise<TestSocket> };
 let userId: string;
 const ORG = "00000000-0000-0000-0000-00000000f001";
 
@@ -106,6 +107,45 @@ describe("how long a live connection lasts", () => {
     await sessions.revokeUserSession(userId, sessionId);
     const ws = await connect(token);
     await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(closed(ws)).toBe(true);
+  });
+});
+
+describe("the login token as the first message (not in the URL)", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("accepts the token sent as the first message and then delivers positions", async () => {
+    const { token } = await loginToken();
+    const ws = await app.injectWS("/realtime/positions");
+    const received: string[] = [];
+    ws.on("message", (data: Buffer) => received.push(data.toString()));
+    ws.send(JSON.stringify({ type: "auth", token }));
+    await wait(100);
+    expect(closed(ws)).toBe(false);
+    publishPosition(ORG, "00000000-0000-0000-0000-0000000000d9", { lat: 45, lng: 9 } as never);
+    await wait(50);
+    expect(received.some((m) => m.includes('"type":"position"'))).toBe(true);
+    ws.terminate();
+  });
+
+  it("closes when the first message is not a valid auth", async () => {
+    const ws = await app.injectWS("/realtime/positions");
+    ws.send("hello");
+    await wait(100);
+    expect(closed(ws)).toBe(true);
+
+    const forged = await app.injectWS("/realtime/positions");
+    forged.send(JSON.stringify({ type: "auth", token: "not-a-jwt" }));
+    await wait(100);
+    expect(closed(forged)).toBe(true);
+  });
+
+  it("closes a connection that never says who it is", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "Date"] });
+    const ws = await app.injectWS("/realtime/positions");
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(closed(ws)).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(closed(ws)).toBe(true);
   });
 });

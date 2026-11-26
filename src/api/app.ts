@@ -101,7 +101,8 @@ const app = Fastify({ loggerInstance: logger });
       },
     },
   });
-  await app.register(swaggerUi, { routePrefix: "/docs" });
+  // The internal API's interactive page only when asked for (INTERNAL_API_DOCS): it lists every internal endpoint.
+  if (env.INTERNAL_API_DOCS) await app.register(swaggerUi, { routePrefix: "/docs" });
 
   await app.register(cspReportRoutes);
   await app.register(authRoutes);

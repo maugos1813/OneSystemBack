@@ -98,11 +98,19 @@ describe("public OpenAPI document", () => {
     await app.close();
   });
 
-  it("keeps /v1 out of the internal /docs document", async () => {
+  it("keeps /v1 out of the internal API document", async () => {
     const app = await buildApp();
-    const res = await app.inject({ method: "GET", url: "/docs/json" });
-    const spec = res.json() as { paths: Record<string, unknown> };
+    await app.ready();
+    const spec = app.swagger() as { paths: Record<string, unknown> };
     expect(Object.keys(spec.paths).some((p) => p.startsWith("/v1"))).toBe(false);
+    await app.close();
+  });
+
+  it("does not serve the internal /docs page unless INTERNAL_API_DOCS is on, while /v1/docs stays public", async () => {
+    const app = await buildApp();
+    expect((await app.inject({ method: "GET", url: "/docs" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/docs/json" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/v1/docs" })).statusCode).toBe(200);
     await app.close();
   });
 });

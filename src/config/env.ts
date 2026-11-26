@@ -34,6 +34,12 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value?.trim().toLowerCase() === "true"),
+  // "true" serves the internal API's interactive docs at /docs. Off by default: they map every internal endpoint for anyone who looks.
+  // The public API's own docs (/v1/docs) are always served — integrators need them.
+  INTERNAL_API_DOCS: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim().toLowerCase() === "true"),
   // Max requests per minute for each API key on the public /v1 API.
   PUBLIC_API_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(120),
   // Email alerts (Resend). Left unset, the alert scheduler still runs (so idling/geofence
