@@ -86,3 +86,9 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+// A short JWT_SECRET can be guessed offline from any token, and then anyone can sign their own sessions. It only warns (a stricter
+// check would stop a server already running with a short one): set 32+ random characters, e.g. `openssl rand -hex 32`.
+if (env.JWT_SECRET.length < 32 && process.env.NODE_ENV !== "test") {
+  console.warn(`[security] JWT_SECRET has ${env.JWT_SECRET.length} characters; use at least 32 random ones.`);
+}
