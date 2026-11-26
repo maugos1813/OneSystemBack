@@ -1,4 +1,6 @@
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { FixedWindowLimiter } from "../api/middlewares/rateLimit.js";
+import { env } from "../config/env.js";
 import { db } from "../db/client.js";
 import { devices, positions, simCards, vehicles, type Device, type DeviceEvent } from "../db/schema/index.js";
 import { collectLatestIo, type IoReading } from "./deviceIo.js";
@@ -15,6 +17,32 @@ export async function findOrCreateDeviceByImei(imei: string): Promise<Device> {
 
   const [created] = await db.insert(devices).values({ imei }).returning();
   return created!;
+}
+
+/** Never-seen IMEIs that may register per hour from the trackers' port (a known tracker is never counted or refused). */
+let newDeviceBudget = new FixedWindowLimiter(env.TCP_NEW_DEVICES_PER_HOUR, 60 * 60_000);
+
+/** For tests: start the hour again. */
+export function resetNewDeviceBudget(limit = env.TCP_NEW_DEVICES_PER_HOUR): void {
+  newDeviceBudget = new FixedWindowLimiter(limit, 60 * 60_000);
+}
+
+export type IdentifyRefusal = "invalid_imei" | "too_many_new_devices";
+
+/**
+ * A tracker connecting and saying its IMEI. A known one is let in as always. An unknown one becomes an "unclaimed" row only if it is
+ * a real IMEI (Luhn check digit) and the hourly budget of new trackers is not spent, so a script cannot fill the table with made-up ones.
+ */
+export async function identifyConnectingDevice(imei: string): Promise<{ device: Device } | { refused: IdentifyRefusal }> {
+  const [existing] = await db.select().from(devices).where(eq(devices.imei, imei)).limit(1);
+  if (existing) return { device: existing };
+  if (!isValidImei(imei)) return { refused: "invalid_imei" };
+  if (!newDeviceBudget.hit("new").allowed) return { refused: "too_many_new_devices" };
+  const [created] = await db.insert(devices).values({ imei }).onConflictDoNothing({ target: devices.imei }).returning();
+  if (created) return { device: created };
+  // Another connection of the same tracker registered it a moment ago.
+  const [raced] = await db.select().from(devices).where(eq(devices.imei, imei)).limit(1);
+  return { device: raced! };
 }
 
 export async function touchLastSeen(deviceId: string): Promise<void> {

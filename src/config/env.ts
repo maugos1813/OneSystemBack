@@ -4,6 +4,12 @@ import { z } from "zod";
 const envSchema = z.object({
   TCP_PORT: z.coerce.number().int().positive().default(5027),
   TCP_HOST: z.string().default("0.0.0.0"),
+  // Guards on the trackers' port. Every tracker arrives through Railway's TCP proxy (one shared address), so there is no per-address
+  // limit: a quiet connection is closed (the tracker simply reconnects when it next reports), the open connections are capped, and
+  // only so many never-seen IMEIs register per hour (trackers already known always get in).
+  TCP_IDLE_TIMEOUT_MINUTES: z.coerce.number().positive().default(30),
+  TCP_MAX_CONNECTIONS: z.coerce.number().int().positive().default(2000),
+  TCP_NEW_DEVICES_PER_HOUR: z.coerce.number().int().positive().default(60),
   HTTP_PORT: z.coerce.number().int().positive().default(3000),
   HTTP_HOST: z.string().default("0.0.0.0"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),

@@ -28,6 +28,11 @@ export interface DeviceConnectionHooks {
 
 type ConnectionState = "AWAITING_IMEI" | "AWAITING_DATA";
 
+/** A tracker says its IMEI right after connecting; a connection that stays silent this long is not one. */
+export const IDENTIFY_TIMEOUT_MS = 60_000;
+/** Bytes waiting for a frame to complete. A real AVL packet is a couple of KB at most; far past that, someone is just piling up memory. */
+export const MAX_BUFFERED_BYTES = 64 * 1024;
+
 /**
  * Wires a raw TCP socket to the Codec 8 / Codec 8 Extended protocol state machine.
  * TCP delivers a byte stream with no message boundaries, so every chunk is appended
@@ -86,9 +91,23 @@ export function handleDeviceConnection(socket: Socket, hooks: DeviceConnectionHo
   // chain, two invocations could run concurrently over the same mutable `buffer`.
   let processingChain: Promise<void> = Promise.resolve();
 
+  // Silence is measured from the last byte either way: first a short wait for the IMEI, then (once identified) the idle limit.
+  socket.setTimeout(IDENTIFY_TIMEOUT_MS);
+  socket.on("timeout", () => {
+    closeReason = state === "AWAITING_IMEI" ? "identify_timeout" : "idle_timeout";
+    socket.destroy();
+  });
+
   socket.on("data", (chunk: Buffer) => {
     if (env.DEBUG_TCP) log("info", { imei }, `imei=${who()} rx ${chunk.length} bytes hex=${chunk.toString("hex")}`);
     buffer = Buffer.concat([buffer, chunk]);
+    if (buffer.length > MAX_BUFFERED_BYTES) {
+      closeReason = "frame_too_large";
+      log("warn", { imei, remote }, `imei=${who()} ${buffer.length} bytes waiting without a complete frame, closing`);
+      buffer = Buffer.alloc(0);
+      socket.destroy();
+      return;
+    }
     processingChain = processingChain.then(processBuffer);
   });
 
@@ -113,6 +132,7 @@ export function handleDeviceConnection(socket: Socket, hooks: DeviceConnectionHo
         log("info", { imei: result.imei, remote }, `device identified imei=${result.imei} status=${status} reply=01`);
         registerConnection(result.imei, socket);
         state = "AWAITING_DATA";
+        socket.setTimeout(env.TCP_IDLE_TIMEOUT_MINUTES * 60_000);
       }
 
       if (state === "AWAITING_DATA") {

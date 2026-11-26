@@ -10,7 +10,7 @@ import { startRadiusVelocityScheduler } from "./jobs/radiusVelocityScheduler.js"
 import { publishPosition } from "./realtime/gateway.js";
 import { dispatchPendingCommands, recordCommandResponse } from "./services/deviceCommand.service.js";
 import { isPushConfigured } from "./services/push.service.js";
-import { findOrCreateDeviceByImei, touchLastSeen } from "./services/device.service.js";
+import { findOrCreateDeviceByImei, identifyConnectingDevice, touchLastSeen } from "./services/device.service.js";
 import { getLatestPosition, storeAvlRecords } from "./services/position.service.js";
 import { startTcpServer } from "./tcp-server/server.js";
 
@@ -31,10 +31,14 @@ async function main() {
 
   await startTcpServer({
     onIdentify: async (imei) => {
-      // Every device is accepted and auto-registered as "unclaimed"; a user later
-      // claims it into their organization via POST /devices/claim.
-      const device = await findOrCreateDeviceByImei(imei);
-      return { accepted: true, registered: device.orgId !== null };
+      // A known tracker always gets in. A new one is registered as "unclaimed" (a user later claims it via POST /devices/claim)
+      // only if its IMEI is real and the hourly budget of new trackers is not spent.
+      const outcome = await identifyConnectingDevice(imei);
+      if ("refused" in outcome) {
+        logger.warn({ imei, reason: outcome.refused }, `[tcp] new IMEI refused: ${outcome.refused}`);
+        return { accepted: false };
+      }
+      return { accepted: true, registered: outcome.device.orgId !== null };
     },
 
     onPacket: async (imei, packet) => {

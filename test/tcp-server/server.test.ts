@@ -4,6 +4,8 @@ import { encodeCodec12Command } from "../../src/tcp-server/codec12.js";
 import { sendToDevice } from "../../src/tcp-server/connections.js";
 import { crc16ibm } from "../../src/tcp-server/codec8/crc16.js";
 import { createTcpServer } from "../../src/tcp-server/server.js";
+import { MAX_BUFFERED_BYTES } from "../../src/tcp-server/connectionHandler.js";
+import { env } from "../../src/config/env.js";
 import type { DeviceConnectionHooks } from "../../src/tcp-server/connectionHandler.js";
 import {
   CODEC8_EXAMPLE_1_HEX,
@@ -111,6 +113,37 @@ describe("TCP ingestion server", () => {
 
     const responses = await runClient(port, [Buffer.from(SAMPLE_IMEI_HANDSHAKE_HEX, "hex")]);
     expect(responses[0]).toEqual(Buffer.from([0x00]));
+  });
+
+  it("caps the open connections at TCP_MAX_CONNECTIONS", async () => {
+    await start({ onIdentify: async () => true, onPacket: vi.fn(), onDisconnect: () => {} });
+    expect(server.maxConnections).toBe(env.TCP_MAX_CONNECTIONS);
+  });
+
+  it("closes a connection that piles up bytes without ever completing a frame", async () => {
+    const onPacket = vi.fn();
+    const onDisconnect = vi.fn();
+    await start({ onIdentify: async () => true, onPacket, onDisconnect });
+
+    // An AVL header announcing 1 MB of data, then 70 KB of filler: past MAX_BUFFERED_BYTES with no complete frame.
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(1024 * 1024, 4);
+    const filler = Buffer.alloc(MAX_BUFFERED_BYTES + 6 * 1024, 0x08);
+
+    const closed = await new Promise<boolean>((resolve, reject) => {
+      const socket = net.createConnection({ host: "127.0.0.1", port });
+      socket.on("connect", () => socket.write(Buffer.from(SAMPLE_IMEI_HANDSHAKE_HEX, "hex")));
+      socket.once("data", () => {
+        socket.write(header);
+        socket.write(filler);
+      });
+      socket.on("close", () => resolve(true));
+      socket.on("error", (err: NodeJS.ErrnoException) => (err.code === "ECONNRESET" || err.code === "EPIPE" ? resolve(true) : reject(err)));
+    });
+
+    expect(closed).toBe(true);
+    expect(onPacket).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onDisconnect).toHaveBeenCalledWith(SAMPLE_IMEI));
   });
 });
 
