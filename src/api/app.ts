@@ -31,6 +31,7 @@ import { logPlatformAccess } from "../services/platform.service.js";
 import { teamUsersRoutes } from "./routes/teamUsers.routes.js";
 import { tollsRoutes } from "./routes/tolls.routes.js";
 import { vehiclesRoutes } from "./routes/vehicles.routes.js";
+import { cspReportRoutes } from "./routes/cspReport.routes.js";
 
 export async function buildApp() {
 const app = Fastify({ loggerInstance: logger });
@@ -102,6 +103,7 @@ const app = Fastify({ loggerInstance: logger });
   });
   await app.register(swaggerUi, { routePrefix: "/docs" });
 
+  await app.register(cspReportRoutes);
   await app.register(authRoutes);
   await app.register(apiKeysRoutes);
   await app.register(devicesRoutes);
