@@ -7,6 +7,7 @@ import { startAlertScheduler } from "./jobs/alertScheduler.js";
 import { startDailyKmScheduler } from "./jobs/dailyKmScheduler.js";
 import { startDriverDirectoryScheduler } from "./jobs/driverDirectoryScheduler.js";
 import { startRadiusVelocityScheduler } from "./jobs/radiusVelocityScheduler.js";
+import { startRoadDrivingScheduler } from "./jobs/roadDrivingScheduler.js";
 import { publishPosition } from "./realtime/gateway.js";
 import { dispatchPendingCommands, recordCommandResponse } from "./services/deviceCommand.service.js";
 import { isPushConfigured } from "./services/push.service.js";
@@ -27,6 +28,7 @@ async function main() {
   startAlertScheduler();
   startRadiusVelocityScheduler();
   startDailyKmScheduler();
+  startRoadDrivingScheduler();
   startDriverDirectoryScheduler();
 
   await startTcpServer({

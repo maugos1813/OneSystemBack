@@ -181,6 +181,8 @@ async function recordPassage(vehicleId: string, orgId: string, hit: PlazaHit): P
     .values({ orgId, vehicleId, plazaId: hit.plaza.id, ts: hit.ts, confirmed: hit.confirmed });
 }
 
+let lastEmptyWarningAt = 0;
+
 /**
  * The stations a route went through, worked out from its own points when it is asked for: nothing is stored and nothing runs when
  * positions come in. Detection at ingestion is off (see position.service), so this is what shows a route's tolls.
@@ -190,7 +192,11 @@ export async function tollHitsOfRoute(points: TrackPoint[]): Promise<PlazaHit[]>
   if (valid.length === 0) return [];
   const grid = await getPlazaGrid();
   if (grid.size === 0) {
-    logger.warn("toll_plazas is empty: no station to match a route against (run `npm run seed:tolls`)");
+    // The background job asks for every vehicle and day: say it once an hour, not once for each.
+    if (Date.now() - lastEmptyWarningAt > 60 * 60_000) {
+      lastEmptyWarningAt = Date.now();
+      logger.warn("toll_plazas is empty: no station to match a route against (run `npm run seed:tolls`)");
+    }
     return [];
   }
   return findPlazaHits(undefined, valid, grid);

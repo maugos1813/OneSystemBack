@@ -202,3 +202,24 @@ export function roadLimitsForPoints(points: ReadonlyArray<readonly [number, numb
   const index = getRoadSpeedIndex();
   return points.map(([lat, lng, heading]) => roadLimitAt(index, lat, lng, heading ?? null)?.kmh ?? null);
 }
+
+/**
+ * The same as `roadLimitsForPoints` for a long route (thousands of points, as the background job reads them): it hands the event loop
+ * back every `chunk` points, so the devices reporting in are not kept waiting while it works.
+ */
+export async function roadLimitsForPointsAsync(
+  points: ReadonlyArray<readonly [number, number, (number | null | undefined)?]>,
+  chunk = 1000,
+): Promise<Array<number | null>> {
+  const index = getRoadSpeedIndex();
+  const out: Array<number | null> = new Array(points.length);
+  for (let start = 0; start < points.length; start += chunk) {
+    const end = Math.min(start + chunk, points.length);
+    for (let i = start; i < end; i++) {
+      const [lat, lng, heading] = points[i]!;
+      out[i] = roadLimitAt(index, lat, lng, heading ?? null)?.kmh ?? null;
+    }
+    if (end < points.length) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return out;
+}

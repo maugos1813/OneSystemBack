@@ -6,6 +6,7 @@ import {
   getDrivingStyle,
   getVehicleIncidents,
 } from "../../services/drivingStyle.service.js";
+import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { getVehicleForOrg } from "../../services/vehicle.service.js";
 import { requireAuth, requireModule } from "../middlewares/auth.middleware.js";
@@ -62,6 +63,9 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
         speedLimitKmh: parsed.data.speedLimit,
         useVehicleLimits: true,
         preferVelocity: true,
+        useRoadLimits: true,
+        // The tolls are of the Peajes section: only said to those who have it.
+        includeTolls: !request.apiKeyId && (await getUserModules(request.user.userId)).includes("peajes"),
       });
       return { ...result, rules: DRIVING_RULES };
     },
@@ -88,7 +92,7 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
       if (windows.length === 0) return { incidents: [] };
 
-      return { incidents: await getVehicleIncidents(windows, parsed.data.days, vehicle.speedLimitKmh ?? parsed.data.speedLimit) };
+      return { incidents: await getVehicleIncidents(windows, parsed.data.days, vehicle.speedLimitKmh ?? parsed.data.speedLimit, vehicle.id) };
     },
   );
 }

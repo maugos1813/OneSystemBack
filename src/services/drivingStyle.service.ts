@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { devices } from "../db/schema/index.js";
 import type { DeviceWindow } from "./position.service.js";
 import { clipWindows, getAssignmentWindows } from "./vehicleAssignment.service.js";
+import { getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
 import { listVehiclesForOrg } from "./vehicle.service.js";
 import { fetchVelocityScores, type VelocityVehicleScores } from "./velocityScores.service.js";
 
@@ -153,6 +154,10 @@ export interface VehicleDrivingStyle {
     harshCornering: number | null;
     speeding: number;
   };
+  /** What the speeding score is worked out from: the limit of each road (the stored totals, once the period is covered), or one limit for the vehicle. Only in the app's calculation. */
+  speedingBasis?: "road" | "limit" | "velocity";
+  /** How it drove against the limits of the roads: percentages of time and distance over them, and the tolls it used. Only in the app's calculation. */
+  road?: RoadSummary | null;
   /** Incidents per 100 km driven (what the scores are based on); null without enough distance. */
   incidentsPer100Km: {
     harshBraking: number | null;
@@ -439,6 +444,14 @@ export interface DrivingStyleQuery {
   useVehicleLimits?: boolean;
   /** Velocity mode (the app's Conducción page): Velocity's own scores for the vehicles it tracks and Velocity's formula for the rest; the public API keeps OneTrack's original calculation. */
   preferVelocity?: boolean;
+  /**
+   * The in-app calculation of speeding by the limit of each road (stored by services/roadDriving.service.ts): the speeding score and its
+   * incidents come from it once the stored totals cover the whole window (until then the vehicle's limit is used), and every vehicle
+   * gets the percentages in `road`, those of Velocity's included. The public API leaves it off.
+   */
+  useRoadLimits?: boolean;
+  /** With `useRoadLimits`: also say how many tolls each vehicle used (only for clients that have Peajes). */
+  includeTolls?: boolean;
 }
 
 export interface DrivingStyleResult {
@@ -488,6 +501,7 @@ export function applyVelocityScores(vehicles: VehicleDrivingStyle[], velocity: M
         speeding: own.events.speeding,
       },
       incidentsPer100Km: null,
+      ...(v.speedingBasis ? { speedingBasis: "velocity" as const } : {}),
     };
   });
 }
@@ -507,7 +521,7 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
   // Exact windows are keyed by both ends; `days`/since-midnight requests keep their original key.
   const windowKey = exactWindow ? `${from.toISOString()}..${to.toISOString()}` : (query.from?.toISOString() ?? query.days);
   const scoring: VehicleDrivingStyle["scoring"] = query.preferVelocity ? "per_hour" : "per_100km";
-  const cacheKey = `${query.orgId}|${query.allowedArea ?? ""}|${query.vehicleId ?? "*"}|${windowKey}|${query.speedLimitKmh}|${scoring}|${query.useVehicleLimits ? "own" : "one"}`;
+  const cacheKey = `${query.orgId}|${query.allowedArea ?? ""}|${query.vehicleId ?? "*"}|${windowKey}|${query.speedLimitKmh}|${scoring}|${query.useVehicleLimits ? "own" : "one"}|${query.useRoadLimits ? (query.includeTolls ? "roadt" : "road") : "-"}`;
   const withVelocity = async (own: VehicleDrivingStyle[]): Promise<VehicleDrivingStyle[]> => {
     if (!query.preferVelocity) return own;
     const velocity = await fetchVelocityScores(from, to);
@@ -572,7 +586,26 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
     }
   }
 
+  // Speeding by the limit of each road, from what the background job stored: once the stored totals reach back to the start of the window
+  // they replace the count by one limit (a vehicle that did not drive has none: nothing over a limit). Before that, the count stands.
+  let roadTotals: Awaited<ReturnType<typeof getRoadTotals>> | null = null;
+  let roadComplete = false;
+  if (query.useRoadLimits) {
+    roadTotals = await getRoadTotals(fleet.map((v) => v.id), from, to);
+    const since = await roadStatsSince();
+    roadComplete = since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60_000;
+    if (roadComplete) {
+      for (const v of fleet) {
+        const stats = statsByVehicle.get(v.id);
+        if (stats) statsByVehicle.set(v.id, { ...stats, speeding: roadTotals.get(v.id)?.stretches ?? 0 });
+      }
+    }
+  }
+
   const vehicles: VehicleDrivingStyle[] = fleet.map((v) => ({
+    ...(query.useRoadLimits
+      ? { speedingBasis: roadComplete ? ("road" as const) : ("limit" as const), road: summarizeRoad(roadTotals?.get(v.id), !!query.includeTolls) }
+      : {}),
     vehicleId: v.id,
     name: v.name,
     plate: v.plate,
@@ -615,11 +648,15 @@ export async function getVehicleIncidents(
   windows: readonly DeviceWindow[],
   days: number,
   speedLimitKmh: number,
+  /** The vehicle, to list its speeding by the limit of each road (when the stored totals cover the window) instead of by one limit. */
+  roadOf?: string,
 ): Promise<DrivingIncident[]> {
   const to = new Date();
   const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
   const segments = clipWindows(windows, from, to).map((w) => ({ key: "vehicle", deviceId: w.deviceId, from: w.from, to: w.to ?? to }));
   if (segments.length === 0) return [];
+  const since = roadOf ? await roadStatsSince() : null;
+  const byRoad = roadOf !== undefined && since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60_000;
 
   const { rows } = await db.execute<{
     type: IncidentType;
@@ -648,13 +685,28 @@ export async function getVehicleIncidents(
       select 'harshAcceleration', ts, lat, lng, p_speed, speed, null from t where ${isAcceleration}
       union all
       select 'harshCornering', ts, lat, lng, null, speed, angle_delta from t where ${isCornering}
-      union all
-      select 'speeding', ts, lat, lng, null, speed, null from peaks
+      ${byRoad ? sql`` : sql`union all
+      select 'speeding', ts, lat, lng, null, speed, null from peaks`}
     )
     select * from events order by ts desc limit ${MAX_INCIDENTS}
   `);
 
-  return rows
+  const stretches = byRoad ? await getSpeedingStretches(roadOf!, from, to) : [];
+  const fromRoads = stretches.map(
+    (r): DrivingIncident => ({
+      type: "speeding",
+      ts: r.startedAt,
+      lat: r.lat,
+      lng: r.lng,
+      detail: `${r.peakSpeed} km/h (límite ${r.limitKmh})`,
+      speed: r.peakSpeed,
+      fromSpeed: null,
+      angleDelta: null,
+      speedLimit: r.limitKmh,
+    }),
+  );
+
+  const found = rows
     .map((r): DrivingIncident => {
       const detail =
         r.type === "harshCornering"
@@ -676,4 +728,7 @@ export async function getVehicleIncidents(
       };
     })
     .reverse();
+  if (fromRoads.length === 0) return found;
+  // The harsh events are the newest MAX_INCIDENTS of them; with the stretches over the limit of the road in, the list is cut again.
+  return [...found, ...fromRoads].sort((a, b) => a.ts.getTime() - b.ts.getTime()).slice(-MAX_INCIDENTS);
 }
