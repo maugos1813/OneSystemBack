@@ -7,7 +7,7 @@ import { findUserById } from "../../services/auth.service.js";
 import { disableTotp } from "../../services/mfa.service.js";
 import { logoSchema, logoTagSchema } from "../../services/orgLogo.js";
 import { revokeAllUserSessions } from "../../services/userSession.service.js";
-import { AssignDeviceError, assignDeviceToVehicle, createClientOrganization, getOrganizationBrief, listPlatformAccess, logPlatformAccess, getOrganizationDetail, getPlatformFleet, listOrganizations, setOrganizationLogo, setOrganizationSections, setUserLogo } from "../../services/platform.service.js";
+import { AssignDeviceError, assignDeviceToVehicle, createClientOrganization, getOrganizationBrief, listPlatformAccess, logPlatformAccess, getOrganizationDetail, getPlatformFleet, listOrganizations, setOrganizationLogo, setOrganizationSections, setOrganizationTolls, setUserLogo } from "../../services/platform.service.js";
 import { requireAuth, requirePlatform } from "../middlewares/auth.middleware.js";
 import { isUniqueViolation } from "../pgError.js";
 
@@ -203,6 +203,25 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
       if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
       const updated = await setOrganizationSections(id.data, body.data.sections);
       if (!updated) return reply.code(404).send({ error: "Organization not found" });
+      return updated;
+    },
+  );
+
+  // Peajes for a client and its whole team in one switch.
+  app.put<{ Params: { id: string } }>(
+    "/platform/organizations/:id/tolls",
+    {
+      ...PLATFORM,
+      schema: { tags: ["Platform"], summary: "Activar o quitar Peajes para un cliente y todo su equipo (solo OneSystec)", security: AUTH },
+    },
+    async (request, reply) => {
+      const id = z.string().uuid().safeParse(request.params.id);
+      const body = z.object({ enabled: z.boolean() }).safeParse(request.body);
+      if (!id.success) return reply.code(400).send({ error: "Invalid id" });
+      if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
+      const updated = await setOrganizationTolls(id.data, body.data.enabled);
+      if (!updated) return reply.code(404).send({ error: "Organization not found" });
+      await logPlatformAccess(request.user.userId, id.data, "write", `peajes ${body.data.enabled ? "on" : "off"}`);
       return updated;
     },
   );

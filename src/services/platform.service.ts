@@ -1,10 +1,10 @@
 import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { devices, organizations, platformAccessLog, users, vehicles, type Device, type Position, type Vehicle } from "../db/schema/index.js";
+import { devices, organizations, platformAccessLog, users, vehicles, type Device, type Position, type User, type Vehicle } from "../db/schema/index.js";
 import { env } from "../config/env.js";
 import { registerOrganizationWithOwner } from "./auth.service.js";
 import { setFleetLogo } from "./fleet.service.js";
-import { sanitizeOrgSections } from "./modules.js";
+import { DEFAULT_MODULES, ORG_SECTION_KEYS, resolveModules, sanitizeModules, sanitizeOrgSections } from "./modules.js";
 import { getLatestPosition } from "./position.service.js";
 import { invalidateDeviceFleets } from "../realtime/deviceFleet.js";
 
@@ -41,6 +41,8 @@ export interface OrganizationSummary {
   devices: number;
   /** The most recent time any of its devices reported. */
   lastDeviceSeenAt: Date | null;
+  /** Whether the client has Peajes: its allowance includes it and every one of its users can use it. */
+  tolls: boolean;
 }
 
 /** Every organization with what it has, for the platform administration. Counts are done in SQL, one pass. */
@@ -54,8 +56,9 @@ export async function listOrganizations(): Promise<OrganizationSummary[]> {
     vehicles: number;
     devices: number;
     last_seen: Date | null;
+    modules: string[] | null;
   }>(sql`
-    select o.id, o.name, o.plan, o.created_at,
+    select o.id, o.name, o.plan, o.created_at, o.modules,
       (select count(*)::int from users u where u.org_id = o.id) as users,
       (select count(*)::int from vehicles v where v.org_id = o.id) as vehicles,
       (select count(*)::int from devices d where d.org_id = o.id) as devices,
@@ -63,6 +66,7 @@ export async function listOrganizations(): Promise<OrganizationSummary[]> {
     from organizations o
     order by o.created_at asc
   `);
+  const people = await db.select({ orgId: users.orgId, role: users.role, modules: users.modules }).from(users);
   return rows.rows.map((row) => ({
     id: row.id,
     name: row.name,
@@ -72,7 +76,17 @@ export async function listOrganizations(): Promise<OrganizationSummary[]> {
     vehicles: Number(row.vehicles),
     devices: Number(row.devices),
     lastDeviceSeenAt: row.last_seen ? new Date(row.last_seen) : null,
+    tolls: hasTolls(
+      row.modules,
+      people.filter((person) => person.orgId === row.id),
+    ),
   }));
+}
+
+/** Peajes is on for a client when its allowance lets it through and everyone in it ends up with it. */
+function hasTolls(orgSections: string[] | null, people: Array<{ role: User["role"]; modules: string[] | null }>): boolean {
+  if (orgSections && !orgSections.includes("peajes")) return false;
+  return people.every((person) => resolveModules(person.role, person.modules, orgSections).includes("peajes"));
 }
 
 export interface OrganizationDetail extends OrganizationSummary {
@@ -283,6 +297,33 @@ export async function setOrganizationSections(id: string, sections: readonly str
   const clean = sanitizeOrgSections(sections);
   const [updated] = await db.update(organizations).set({ modules: clean }).where(eq(organizations.id, id)).returning({ modules: organizations.modules });
   return updated ? { sections: updated.modules ?? null } : undefined;
+}
+
+/**
+ * Peajes for a whole client at once: its allowance and every user of its team (owner and admin have whatever the allowance lets through,
+ * the rest have what was stored for them). Off takes it from all of them; a client with no limit gets a limit of everything else, since
+ * "no limit" would give it back.
+ */
+export async function setOrganizationTolls(id: string, enabled: boolean): Promise<{ tolls: boolean } | undefined> {
+  return db.transaction(async (tx) => {
+    const [org] = await tx.select({ modules: organizations.modules }).from(organizations).where(eq(organizations.id, id)).limit(1);
+    if (!org) return undefined;
+    const allowance = org.modules
+      ? enabled
+        ? [...new Set([...org.modules, "peajes"])]
+        : org.modules.filter((key) => key !== "peajes")
+      : enabled
+        ? null
+        : ORG_SECTION_KEYS.filter((key) => key !== "peajes");
+    await tx.update(organizations).set({ modules: sanitizeOrgSections(allowance) }).where(eq(organizations.id, id));
+    const team = await tx.select({ id: users.id, modules: users.modules }).from(users).where(and(eq(users.orgId, id), ne(users.role, "owner"), ne(users.role, "admin")));
+    for (const member of team) {
+      const own = member.modules ?? DEFAULT_MODULES;
+      const next = enabled ? [...own, "peajes"] : own.filter((key) => key !== "peajes");
+      await tx.update(users).set({ modules: sanitizeModules(next) }).where(eq(users.id, member.id));
+    }
+    return { tolls: enabled };
+  });
 }
 
 /** Puts or removes the company logo of a client: OneSystec gives each client its identity. */

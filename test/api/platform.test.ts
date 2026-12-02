@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   assignDeviceToVehicle: vi.fn(),
   setUserLogo: vi.fn(),
   setOrganizationSections: vi.fn(),
+  setOrganizationTolls: vi.fn(),
   setOrganizationLogo: vi.fn(),
 }));
 const vehicleMocks = vi.hoisted(() => ({ createVehicle: vi.fn(), deviceInOrg: vi.fn() }));
@@ -219,6 +220,25 @@ describe("cross-client administration is for one account alone", () => {
       expect((await app.inject({ method: "PATCH", url: "/platform/users/nope/logo", headers, payload: { logo: null } })).statusCode).toBe(400);
       mocks.setUserLogo.mockResolvedValue(undefined);
       expect((await app.inject({ method: "PATCH", url: `/platform/users/${USER}/logo`, headers, payload: { logo: null } })).statusCode).toBe(404);
+    });
+  });
+
+  describe("Peajes for a client and its team", () => {
+    const url = `/platform/organizations/${CLIENT_ORG}/tolls`;
+    it("is OneSystec's alone", async () => {
+      mocks.setOrganizationTolls.mockResolvedValue({ tolls: true });
+      expect((await app.inject({ method: "PUT", url, headers: as(SAME_ORG, "owner", "u1"), payload: { enabled: true } })).statusCode).toBe(403);
+      expect(mocks.setOrganizationTolls).not.toHaveBeenCalled();
+      const ok = await app.inject({ method: "PUT", url, headers: as(SAME_ORG, "admin", "platform-user"), payload: { enabled: true } });
+      expect(ok.statusCode).toBe(200);
+      expect(mocks.setOrganizationTolls).toHaveBeenCalledWith(CLIENT_ORG, true);
+    });
+    it("rejects a bad body or id and answers 404 for an unknown client", async () => {
+      const headers = as(SAME_ORG, "admin", "platform-user");
+      expect((await app.inject({ method: "PUT", url, headers, payload: { enabled: "yes" } })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: "/platform/organizations/nope/tolls", headers, payload: { enabled: true } })).statusCode).toBe(400);
+      mocks.setOrganizationTolls.mockResolvedValue(undefined);
+      expect((await app.inject({ method: "PUT", url, headers, payload: { enabled: false } })).statusCode).toBe(404);
     });
   });
 
