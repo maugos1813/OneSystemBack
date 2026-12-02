@@ -124,6 +124,11 @@ export function findPlazaHits(
 let plazaCache: { grid: PointGrid<TollPlaza>; loadedAt: number } | undefined;
 const lastPointByDevice = new Map<string, TrackPoint>();
 
+/** For tests: forget the stations read so far. */
+export function clearTollPlazaCache(): void {
+  plazaCache = undefined;
+}
+
 async function getPlazaGrid(): Promise<PointGrid<TollPlaza>> {
   if (plazaCache && Date.now() - plazaCache.loadedAt < PLAZA_CACHE_TTL_MS) return plazaCache.grid;
   const rows = await db.select().from(tollPlazas);
@@ -174,6 +179,21 @@ async function recordPassage(vehicleId: string, orgId: string, hit: PlazaHit): P
   await db
     .insert(tollPassages)
     .values({ orgId, vehicleId, plazaId: hit.plaza.id, ts: hit.ts, confirmed: hit.confirmed });
+}
+
+/**
+ * The stations a route went through, worked out from its own points when it is asked for: nothing is stored and nothing runs when
+ * positions come in. Detection at ingestion is off (see position.service), so this is what shows a route's tolls.
+ */
+export async function tollHitsOfRoute(points: TrackPoint[]): Promise<PlazaHit[]> {
+  const valid = points.filter((p) => !(p.lat === 0 && p.lng === 0)).sort((a, b) => a.ts.getTime() - b.ts.getTime());
+  if (valid.length === 0) return [];
+  const grid = await getPlazaGrid();
+  if (grid.size === 0) {
+    logger.warn("toll_plazas is empty: no station to match a route against (run `npm run seed:tolls`)");
+    return [];
+  }
+  return findPlazaHits(undefined, valid, grid);
 }
 
 /**

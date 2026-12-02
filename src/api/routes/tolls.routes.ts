@@ -1,5 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { getPositionHistory } from "../../services/position.service.js";
+import { tollHitsOfRoute } from "../../services/tollDetection.service.js";
+import { getVehicleForOrg } from "../../services/vehicle.service.js";
+import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { listTollMonths, listTollPassages, setTollPassageFlagged } from "../../services/toll.service.js";
 import { requireAuth, requireModule, requireRole } from "../middlewares/auth.middleware.js";
 
@@ -26,6 +30,12 @@ const listQuerySchema = z.object({
     .optional(),
   limit: z.coerce.number().int().positive().max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
+});
+
+const routeQuerySchema = z.object({
+  vehicleId: z.string().uuid(),
+  from: z.coerce.date(),
+  to: z.coerce.date().optional(),
 });
 
 const flagSchema = z.object({ flagged: z.boolean() });
@@ -96,6 +106,48 @@ export async function tollsRoutes(app: FastifyInstance): Promise<void> {
         allowedArea: request.user.allowedArea,
         from: parsed.data.from ?? (parsed.data.month ? undefined : new Date(Date.now() - DEFAULT_RANGE_MS)),
       });
+    },
+  );
+
+  // The tolls of one route (what Storico shows), found from the vehicle's own positions in the range.
+  app.get(
+    "/tolls/route",
+    {
+      schema: {
+        tags: ["Tolls"],
+        summary: "Peajes por los que pasó un vehículo en un rango, calculados de su recorrido",
+        security: AUTH,
+        querystring: {
+          type: "object",
+          required: ["vehicleId", "from"],
+          properties: {
+            vehicleId: { type: "string", format: "uuid" },
+            from: { type: "string", format: "date-time" },
+            to: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const parsed = routeQuerySchema.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      const vehicle = await getVehicleForOrg(request.user.orgId, parsed.data.vehicleId, request.user.allowedArea);
+      if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+      const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+      if (windows.length === 0) return [];
+
+      const history = await getPositionHistory({ windows, from: parsed.data.from, to: parsed.data.to, limit: 5000 });
+      const hits = await tollHitsOfRoute(history.map((p) => ({ lat: p.lat, lng: p.lng, ts: p.ts, speed: p.speed })));
+      return hits.map((hit) => ({
+        id: `${hit.plaza.id}:${hit.ts.getTime()}`,
+        ts: hit.ts,
+        confirmed: hit.confirmed,
+        plazaId: hit.plaza.id,
+        plazaName: hit.plaza.name,
+        operator: hit.plaza.operator,
+        lat: hit.plaza.lat,
+        lng: hit.plaza.lng,
+      }));
     },
   );
 
