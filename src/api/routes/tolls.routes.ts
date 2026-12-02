@@ -33,7 +33,6 @@ const listQuerySchema = z.object({
 });
 
 const routeQuerySchema = z.object({
-  vehicleId: z.string().uuid(),
   from: z.coerce.date(),
   to: z.coerce.date().optional(),
 });
@@ -109,9 +108,10 @@ export async function tollsRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  // The tolls of one route (what Storico shows), found from the vehicle's own positions in the range.
+  // The tolls of one route (what Storico shows), found from the vehicle's own positions in the range. It is a /vehicles/:id route so that,
+  // for OneSystec's people, it is carried out on the client that owns the vehicle (see scopeToOwningClient), like the vehicle's positions.
   app.get(
-    "/tolls/route",
+    "/vehicles/:id/tolls",
     {
       schema: {
         tags: ["Tolls"],
@@ -119,9 +119,8 @@ export async function tollsRoutes(app: FastifyInstance): Promise<void> {
         security: AUTH,
         querystring: {
           type: "object",
-          required: ["vehicleId", "from"],
+          required: ["from"],
           properties: {
-            vehicleId: { type: "string", format: "uuid" },
             from: { type: "string", format: "date-time" },
             to: { type: "string", format: "date-time" },
           },
@@ -129,9 +128,10 @@ export async function tollsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
+      const id = z.string().uuid().safeParse((request.params as { id: string }).id);
       const parsed = routeQuerySchema.safeParse(request.query);
-      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-      const vehicle = await getVehicleForOrg(request.user.orgId, parsed.data.vehicleId, request.user.allowedArea);
+      if (!id.success || !parsed.success) return reply.code(400).send({ error: "Invalid vehicle or range" });
+      const vehicle = await getVehicleForOrg(request.user.orgId, id.data, request.user.allowedArea);
       if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
       if (windows.length === 0) return [];

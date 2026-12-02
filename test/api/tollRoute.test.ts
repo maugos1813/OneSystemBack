@@ -3,6 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 /** The tolls of a route come from its own positions when asked for, not from passages stored while positions came in. */
 const mocks = vi.hoisted(() => ({
   getUserModules: vi.fn(),
+  isPlatformUser: vi.fn(),
+  owningOrgOf: vi.fn(),
   getVehicleForOrg: vi.fn(),
   getVehicleDeviceWindows: vi.fn(),
   getPositionHistory: vi.fn(),
@@ -12,6 +14,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../src/services/userModules.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/userModules.service.js")>()),
   getUserModules: mocks.getUserModules,
+}));
+vi.mock("../../src/services/platform.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/platform.service.js")>()),
+  isPlatformUser: mocks.isPlatformUser,
+  owningOrgOf: mocks.owningOrgOf,
 }));
 vi.mock("../../src/services/vehicle.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/vehicle.service.js")>()),
@@ -56,11 +63,11 @@ beforeEach(() => {
   mocks.getPositionHistory.mockResolvedValue([point(100, 8, 25), point(-100, 0, 25)]);
 });
 
-const login = () => ({ authorization: `Bearer ${app.jwt.sign({ userId: "u-toll", orgId: "org-toll", role: "viewer", allowedArea: null } as never)}` });
-const get = (query: string, headers: Record<string, string> = login()) => app.inject({ method: "GET", url: `/tolls/route?${query}`, headers });
-const q = `vehicleId=${VEHICLE}&from=2026-12-02T00:00:00.000Z`;
+const login = (role = "viewer") => ({ authorization: `Bearer ${app.jwt.sign({ userId: "u-toll", orgId: "org-toll", role, allowedArea: null } as never)}` });
+const get = (query: string, headers: Record<string, string> = login(), id = VEHICLE) => app.inject({ method: "GET", url: `/vehicles/${id}/tolls?${query}`, headers });
+const q = "from=2026-12-02T00:00:00.000Z";
 
-describe("GET /tolls/route", () => {
+describe("GET /vehicles/:id/tolls", () => {
   it("needs a login and the Peajes section", async () => {
     expect((await get(q, {})).statusCode).toBe(401);
     mocks.getUserModules.mockResolvedValue(["historial"]);
@@ -91,7 +98,14 @@ describe("GET /tolls/route", () => {
   it("answers 404 for a vehicle that is not the caller's, and 400 for a bad query", async () => {
     mocks.getVehicleForOrg.mockResolvedValue(undefined);
     expect((await get(q)).statusCode).toBe(404);
-    expect((await get("vehicleId=nope&from=2026-12-02")).statusCode).toBe(400);
-    expect((await get(`vehicleId=${VEHICLE}`)).statusCode).toBe(400);
+    expect((await get(q, login(), "nope")).statusCode).toBe(400);
+    expect((await get("")).statusCode).toBe(400);
+  });
+
+  it("for OneSystec, is carried out on the client that owns the vehicle", async () => {
+    mocks.isPlatformUser.mockResolvedValue(true);
+    mocks.owningOrgOf.mockResolvedValue("org-client");
+    expect((await get(q, login("admin"))).statusCode).toBe(200);
+    expect(mocks.getVehicleForOrg).toHaveBeenCalledWith("org-client", VEHICLE, null);
   });
 });
