@@ -418,6 +418,11 @@ export async function queryGreenDrivingCountsForSegments(segments: readonly Segm
 
 const cache = new Map<string, { expiresAt: number; value: VehicleDrivingStyle[] }>();
 
+/** Forget the finished numbers (a vehicle's own speed limit changed: every window it is in would show the old one). */
+export function clearDrivingStyleCache(): void {
+  cache.clear();
+}
+
 export interface DrivingStyleQuery {
   orgId: string;
   allowedArea?: string | null;
@@ -430,6 +435,8 @@ export interface DrivingStyleQuery {
   /** End of the window (only with `from`); omitted = now. The caller has already validated it. */
   to?: Date;
   speedLimitKmh: number;
+  /** The in-app calculation: a vehicle with its own speed limit is judged by it, and `speedLimitKmh` is only for the rest. The public API leaves it off: the limit it is given is the limit. */
+  useVehicleLimits?: boolean;
   /** Velocity mode (the app's Conducción page): Velocity's own scores for the vehicles it tracks and Velocity's formula for the rest; the public API keeps OneTrack's original calculation. */
   preferVelocity?: boolean;
 }
@@ -500,7 +507,7 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
   // Exact windows are keyed by both ends; `days`/since-midnight requests keep their original key.
   const windowKey = exactWindow ? `${from.toISOString()}..${to.toISOString()}` : (query.from?.toISOString() ?? query.days);
   const scoring: VehicleDrivingStyle["scoring"] = query.preferVelocity ? "per_hour" : "per_100km";
-  const cacheKey = `${query.orgId}|${query.allowedArea ?? ""}|${query.vehicleId ?? "*"}|${windowKey}|${query.speedLimitKmh}|${scoring}`;
+  const cacheKey = `${query.orgId}|${query.allowedArea ?? ""}|${query.vehicleId ?? "*"}|${windowKey}|${query.speedLimitKmh}|${scoring}|${query.useVehicleLimits ? "own" : "one"}`;
   const withVelocity = async (own: VehicleDrivingStyle[]): Promise<VehicleDrivingStyle[]> => {
     if (!query.preferVelocity) return own;
     const velocity = await fetchVelocityScores(from, to);
@@ -521,7 +528,17 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
     return clipWindows(windows, start, to).map((w) => ({ key: v.id, deviceId: w.deviceId, from: w.from, to: w.to ?? to }));
   };
   const segments = fleet.flatMap((v) => segmentsOf(v, from));
-  const statsByVehicle = await queryStatsForSegments(segments, query.speedLimitKmh);
+  const limitOf = new Map(fleet.map((v) => [v.id, query.useVehicleLimits && v.speedLimitKmh ? v.speedLimitKmh : query.speedLimitKmh] as const));
+  // One pass over the positions per distinct limit (usually one or two), each with the vehicles judged by it.
+  const byLimit = new Map<number, Segment[]>();
+  for (const seg of segments) {
+    const limit = limitOf.get(seg.key)!;
+    byLimit.set(limit, [...(byLimit.get(limit) ?? []), seg]);
+  }
+  const statsByVehicle = new Map<string, RawStats>();
+  for (const stats of await Promise.all([...byLimit].map(([limit, segs]) => queryStatsForSegments(segs, limit)))) {
+    for (const [key, value] of stats) statsByVehicle.set(key, value);
+  }
 
   // Velocity's method counts the events the DEVICE detects: where a tracker measures them itself (Green Driving switched on), its own
   // events replace the ones found in the GPS, over the hours since it started (never over hours it was not measuring). A vehicle that
@@ -545,7 +562,7 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
       const start = since > only.from ? since : only.from;
       if (start >= only.to) continue;
       const segment = { ...only, from: start };
-      const [gps, events] = await Promise.all([queryStatsForSegments([segment], query.speedLimitKmh), queryGreenDrivingCountsForSegments([segment])]);
+      const [gps, events] = await Promise.all([queryStatsForSegments([segment], limitOf.get(v.id)!), queryGreenDrivingCountsForSegments([segment])]);
       const mine = gps.get(v.id);
       // Too few hours measured yet to judge by: the GPS-based score stands until there are.
       if (!mine || mine.movingSeconds / 3600 < VELOCITY_METHOD.minHours) continue;

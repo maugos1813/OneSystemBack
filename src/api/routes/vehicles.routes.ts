@@ -9,6 +9,7 @@ import {
   listVehiclesForOrg,
   updateVehicle,
 } from "../../services/vehicle.service.js";
+import { clearDrivingStyleCache } from "../../services/drivingStyle.service.js";
 import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleProfile, listVehicleOdometers, ProfileError, setVehicleOdometer } from "../../services/vehicleProfile.service.js";
 import { requireAuth } from "../middlewares/auth.middleware.js";
@@ -41,6 +42,8 @@ const createSchema = z.object({
   fuelType: z.enum(FUEL_TYPES).nullable().optional(),
   color: profileText(30),
   notes: profileText(2000),
+  // The vehicle's own speed limit (km/h); null goes back to the client's limit.
+  speedLimitKmh: z.number().int().min(10).max(200).nullable().optional(),
   // Broken down: anyone who may edit the vehicle can switch it (the moment it was switched on is kept).
   outOfService: z.boolean().optional(),
 });
@@ -207,6 +210,8 @@ export async function vehiclesRoutes(app: FastifyInstance): Promise<void> {
       }
       const vehicle = await updateVehicle(request.user.orgId, id, patch);
       if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+      // The driving-style numbers are kept for a while: a new limit must show at once.
+      if (parsed.data.speedLimitKmh !== undefined) clearDrivingStyleCache();
       return vehicle;
     },
   );

@@ -60,6 +60,7 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
         days: parsed.data.days,
         from: parsed.data.from,
         speedLimitKmh: parsed.data.speedLimit,
+        useVehicleLimits: true,
         preferVelocity: true,
       });
       return { ...result, rules: DRIVING_RULES };
@@ -87,7 +88,7 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
       if (windows.length === 0) return { incidents: [] };
 
-      return { incidents: await getVehicleIncidents(windows, parsed.data.days, parsed.data.speedLimit) };
+      return { incidents: await getVehicleIncidents(windows, parsed.data.days, vehicle.speedLimitKmh ?? parsed.data.speedLimit) };
     },
   );
 }

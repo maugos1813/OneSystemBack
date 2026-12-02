@@ -26,6 +26,9 @@ export const vehicles = pgTable("vehicles", {
   fuelType: varchar("fuel_type", { length: 20 }),
   color: varchar("color", { length: 30 }),
   notes: text("notes"),
+  // The speed (km/h) this vehicle should not go over: a lorry is not held to a car's limit. Null = the client's own limit
+  // (settings.alerts.speedLimitKmh) applies. Used by the speeding alert and by the in-app driving style.
+  speedLimitKmh: integer("speed_limit_kmh"),
   // Its current km. "auto": counted by itself (the car's odometer when the tracker reads it, otherwise the km typed at
   // odometerBaseAt plus what the GPS counted after that day). "manual": exactly the km typed, until someone changes it.
   odometerMode: varchar("odometer_mode", { length: 10 }).notNull().default("auto"),

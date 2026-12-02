@@ -342,7 +342,7 @@ async function evaluateOrg(orgId: string, orgName: string, settings: OrgSettings
         vehicle.id,
         vehicle.name,
         "speeding",
-        isSpeeding(position, settings.alerts.speedLimitKmh),
+        isSpeeding(position, vehicle.speedLimitKmh ?? settings.alerts.speedLimitKmh),
         localized((lang) =>
           position
             ? lang === "it"

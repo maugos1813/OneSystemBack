@@ -236,6 +236,7 @@ export async function getPlatformFleet(): Promise<PlatformFleet> {
       fuelType: null,
       color: null,
       notes: null,
+      speedLimitKmh: null,
       odometerMode: "auto",
       odometerBaseKm: null,
       odometerBaseAt: null,
