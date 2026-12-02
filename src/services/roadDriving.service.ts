@@ -26,6 +26,16 @@ const HEADING_MIN_SPEED_KMH = 5;
 /** Below this distance a rate per 100 km says nothing. */
 const MIN_DISTANCE_KM = 20;
 const HOUR_MS = 3_600_000;
+/**
+ * A tracker that reports every 30 s cannot show a harsh braking (a stop from 90 km/h takes 6 s: between two reports it looks like a gentle
+ * slowing). The nearest thing it can show is a big drop of speed between two reports that are 20-40 s apart: counted as an estimate, apart
+ * from the score. Arriving at a stop is the usual end of a drop (a red light, a car park) and so is a toll, so neither counts.
+ */
+const DROP_MIN_KMH = 50;
+const DROP_MIN_GAP_S = 20;
+const DROP_MAX_GAP_S = 40;
+const DROP_MIN_END_SPEED_KMH = 5;
+const DROP_TOLL_MARGIN_S = 60;
 
 export interface RoadPoint {
   ts: Date;
@@ -43,6 +53,7 @@ export interface HourStats {
   knownKm: number;
   overKm: number;
   tollStations: number;
+  hardDrops: number;
 }
 
 export interface Stretch {
@@ -78,7 +89,7 @@ export function analyzeRoute(
     const key = floorHour(at).getTime();
     let stats = hours.get(key);
     if (!stats) {
-      stats = { hour: new Date(key), movingS: 0, knownS: 0, overS: 0, km: 0, knownKm: 0, overKm: 0, tollStations: 0 };
+      stats = { hour: new Date(key), movingS: 0, knownS: 0, overS: 0, km: 0, knownKm: 0, overKm: 0, tollStations: 0, hardDrops: 0 };
       hours.set(key, stats);
     }
     return stats;
@@ -114,6 +125,15 @@ export function analyzeRoute(
     }
     const stats = bucket(b.ts);
     stats.km += km;
+    if (
+      dt >= DROP_MIN_GAP_S &&
+      dt <= DROP_MAX_GAP_S &&
+      a.speed - b.speed >= DROP_MIN_KMH &&
+      b.speed > DROP_MIN_END_SPEED_KMH &&
+      !tollTimes.some((at) => at.getTime() >= a.ts.getTime() - DROP_TOLL_MARGIN_S * 1000 && at.getTime() <= b.ts.getTime() + DROP_TOLL_MARGIN_S * 1000)
+    ) {
+      stats.hardDrops += 1;
+    }
     const limit = limits[i] ?? null;
     if (b.speed > MOVING_SPEED_KMH) {
       stats.movingS += dt;
@@ -199,6 +219,7 @@ export async function recomputeRoadStats(fromRaw: Date, to: Date, options: { veh
           mine.knownKm += stats.knownKm;
           mine.overKm += stats.overKm;
           mine.tollStations += stats.tollStations;
+          mine.hardDrops += stats.hardDrops;
         }
       }
       stretches.push(...analysed.stretches);
@@ -223,14 +244,18 @@ export async function recomputeRoadStats(fromRaw: Date, to: Date, options: { veh
   return result;
 }
 
-/** The days (UTC) of the last `days` days that have nothing stored for any vehicle, newest first: what a first fill or a catch-up still has to read. */
+/**
+ * The days (UTC) of the last `days` days that have nothing stored, or that still hold hours stored before the hard drops were counted,
+ * newest first: what a first fill or a catch-up still has to read.
+ */
 export async function daysWithoutRoadStats(days: number, now = new Date()): Promise<Date[]> {
   const today = new Date(Math.floor(now.getTime() / (24 * HOUR_MS)) * 24 * HOUR_MS);
   const oldest = new Date(today.getTime() - days * 24 * HOUR_MS);
-  const { rows } = await db.execute<{ day: Date }>(sql`
-    select distinct date_trunc('day', hour at time zone 'UTC') as day from vehicle_road_hourly where hour >= ${oldest.toISOString()}
+  const { rows } = await db.execute<{ day: Date; pending: boolean }>(sql`
+    select date_trunc('day', hour at time zone 'UTC') as day, bool_or(hard_drops is null) as pending
+    from vehicle_road_hourly where hour >= ${oldest.toISOString()} group by 1
   `);
-  const have = new Set(rows.map((r) => new Date(`${new Date(r.day).toISOString().slice(0, 10)}T00:00:00Z`).getTime()));
+  const have = new Set(rows.filter((r) => !r.pending).map((r) => new Date(`${new Date(r.day).toISOString().slice(0, 10)}T00:00:00Z`).getTime()));
   const missing: Date[] = [];
   for (let day = today.getTime(); day >= oldest.getTime(); day -= 24 * HOUR_MS) if (!have.has(day)) missing.push(new Date(day));
   return missing;
@@ -251,6 +276,8 @@ export interface RoadTotals {
   knownKm: number;
   overKm: number;
   tollStations: number;
+  /** Null while some hour of the window was stored before they were counted. */
+  hardDrops: number | null;
   stretches: number;
   maxOverKmh: number;
 }
@@ -270,6 +297,7 @@ export async function getRoadTotals(vehicleIds: readonly string[], from: Date, t
       knownKm: sql<number>`sum(${vehicleRoadHourly.knownKm})::float`,
       overKm: sql<number>`sum(${vehicleRoadHourly.overKm})::float`,
       tollStations: sql<number>`sum(${vehicleRoadHourly.tollStations})::int`,
+      hardDrops: sql<number | null>`case when count(*) filter (where ${vehicleRoadHourly.hardDrops} is null) > 0 then null else sum(${vehicleRoadHourly.hardDrops})::int end`,
     })
     .from(vehicleRoadHourly)
     .where(and(inArray(vehicleRoadHourly.vehicleId, ids), gte(vehicleRoadHourly.hour, floorHour(from)), lt(vehicleRoadHourly.hour, to)))
@@ -311,6 +339,8 @@ export interface RoadSummary {
   maxOverKmh: number;
   /** Null when the client has not got Peajes. */
   tolls: { stations: number; tolls: number; per100Km: number | null } | null;
+  /** Big drops of speed between two reports (for a tracker that reports every 30 s, the nearest thing to harsh braking): an estimate, not part of the score. Null while still being worked out. */
+  slowdowns: { count: number; per100Km: number | null } | null;
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -327,7 +357,9 @@ export function summarizeRoad(totals: RoadTotals | undefined, includeTolls: bool
     distanceOverPct: pct(totals.overKm, totals.knownKm),
     overStretches: totals.stretches,
     maxOverKmh: totals.maxOverKmh,
-    tolls: includeTolls ? { stations: totals.tollStations, tolls, per100Km: totals.km >= MIN_DISTANCE_KM ? round1((tolls / totals.km) * 100) : null } : null,
+    tolls: includeTolls ? { stations: totals.tollStations, tolls, per100Km: totals.km >= MIN_DISTANCE_KM ? round1((totals.tollStations / 2 / totals.km) * 100) : null } : null,
+    slowdowns:
+      totals.hardDrops === null ? null : { count: totals.hardDrops, per100Km: totals.km >= MIN_DISTANCE_KM ? round1((totals.hardDrops / totals.km) * 100) : null },
   };
 }
 

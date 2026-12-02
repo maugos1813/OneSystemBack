@@ -65,8 +65,30 @@ describe("analyzeRoute", () => {
   });
 });
 
+describe("hard drops of speed between reports (the estimate for a tracker that reports every 30 s)", () => {
+  /** Reports `gapS` seconds apart with the given speeds. */
+  const at = (gapS: number, speeds: number[]): RoadPoint[] => speeds.map((speed, k) => ({ ts: new Date(T0 + k * gapS * 1000), lat: 45 + k * 0.001, lng: 9, speed }));
+  const drops = (points: RoadPoint[], tolls: Date[] = []) => [...analyzeRoute(points, points.map(() => null), tolls).hours.values()].reduce((n, h) => n + h.hardDrops, 0);
+
+  it("counts a drop of 50 km/h or more between two reports 20-40 s apart", () => {
+    expect(drops(at(30, [100, 40]))).toBe(1);
+    expect(drops(at(30, [100, 40, 100, 45]))).toBe(2);
+  });
+
+  it("does not count a smaller drop, a drop between close reports (a tracker that sees them is measured the usual way), or one that ends at a stop", () => {
+    expect(drops(at(30, [100, 55]))).toBe(0);
+    expect(drops(at(5, [100, 40]))).toBe(0);
+    expect(drops(at(30, [100, 3]))).toBe(0);
+  });
+
+  it("does not count a slowing at a toll station", () => {
+    expect(drops(at(30, [120, 50]), [new Date(T0 + 40_000)])).toBe(0);
+    expect(drops(at(30, [120, 50]), [new Date(T0 + 20 * 60_000)])).toBe(1);
+  });
+});
+
 describe("summarizeRoad", () => {
-  const totals = { movingS: 7200, knownS: 3600, overS: 360, km: 200, knownKm: 100, overKm: 12, tollStations: 8, stretches: 5, maxOverKmh: 17 };
+  const totals = { movingS: 7200, knownS: 3600, overS: 360, km: 200, knownKm: 100, overKm: 12, tollStations: 8, hardDrops: 3, stretches: 5, maxOverKmh: 17 };
 
   it("gives the percentages of the time and distance over the limit and how much of the driving had one", () => {
     expect(summarizeRoad(totals, false)).toEqual({
@@ -77,12 +99,18 @@ describe("summarizeRoad", () => {
       overStretches: 5,
       maxOverKmh: 17,
       tolls: null,
+      slowdowns: { count: 3, per100Km: 1.5 },
     });
   });
 
   it("counts a toll for every two stations, per 100 km, only for who has Peajes", () => {
     expect(summarizeRoad(totals, true)!.tolls).toEqual({ stations: 8, tolls: 4, per100Km: 2 });
     expect(summarizeRoad({ ...totals, km: 10 }, true)!.tolls!.per100Km).toBeNull();
+  });
+
+  it("gives no count of slowdowns while some hour of the window is still to be read again", () => {
+    expect(summarizeRoad({ ...totals, hardDrops: null }, false)!.slowdowns).toBeNull();
+    expect(summarizeRoad({ ...totals, km: 10 }, false)!.slowdowns).toEqual({ count: 3, per100Km: null });
   });
 
   it("says nothing for a vehicle that did not drive, and no percentage without a known limit", () => {

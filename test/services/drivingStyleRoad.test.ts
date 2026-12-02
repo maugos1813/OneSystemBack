@@ -55,8 +55,10 @@ beforeAll(async () => {
     insert into vehicles (id, device_id) values ('${VEH_FAST}', '${DEV_FAST}'), ('${VEH_SLOW}', '${DEV_SLOW}');
   `);
   // The migration as shipped.
-  for (const statement of readFileSync(new URL("../../drizzle/0052_vehicle_road_driving.sql", import.meta.url), "utf8").split("--> statement-breakpoint")) {
-    await pg.exec(statement);
+  for (const file of ["0052_vehicle_road_driving", "0053_vehicle_road_hard_drops"]) {
+    for (const statement of readFileSync(new URL(`../../drizzle/${file}.sql`, import.meta.url), "utf8").split("--> statement-breakpoint")) {
+      await pg.exec(statement);
+    }
   }
   await drive(DEV_FAST, at("10:00:00"), 61, 130); // 5 minutes at 130 on a 110 road
   await drive(DEV_SLOW, at("10:00:00"), 61, 100); // and 5 minutes at 100
@@ -105,6 +107,15 @@ describe("recomputeRoadStats", () => {
     expect(await daysWithoutRoadStats(2, new Date("2026-12-02T12:00:00Z"))).toHaveLength(2); // the 1st has data now
   });
 
+  it("reads again the days that hold hours stored before the hard drops were counted", async () => {
+    await pg.exec(`update vehicle_road_hourly set hard_drops = null where vehicle_id = '${VEH_SLOW}'`);
+    expect(await daysWithoutRoadStats(2, new Date("2026-12-02T12:00:00Z"))).toHaveLength(3);
+    expect((await getRoadTotals([VEH_SLOW], DAY, NEXT)).get(VEH_SLOW)!.hardDrops).toBeNull();
+    await recomputeRoadStats(DAY, NEXT);
+    expect(await daysWithoutRoadStats(2, new Date("2026-12-02T12:00:00Z"))).toHaveLength(2);
+    expect((await getRoadTotals([VEH_SLOW], DAY, NEXT)).get(VEH_SLOW)!.hardDrops).toBe(0);
+  });
+
   it("totals only the hours of the window asked for", async () => {
     const other = await getRoadTotals([VEH_FAST], new Date("2026-12-01T12:00:00Z"), NEXT);
     expect(other.size).toBe(0);
@@ -121,6 +132,7 @@ describe("Stile di guida with the stored totals", () => {
     expect(fast.incidents.speeding).toBe(1);
     expect(fast.road).toMatchObject({ movingHours: 0.1, knownPct: 100, timeOverPct: 100, overStretches: 1, maxOverKmh: 20 });
     expect(fast.road!.tolls).toEqual({ stations: 0, tolls: 0, per100Km: null });
+    expect(fast.road!.slowdowns).toEqual({ count: 0, per100Km: null });
     expect(slow.speedingBasis).toBe("road");
     expect(slow.incidents.speeding).toBe(0); // 100 is under the road's 110, though the same car would be over a limit of 90
     expect(slow.road).toMatchObject({ timeOverPct: 0, overStretches: 0 });

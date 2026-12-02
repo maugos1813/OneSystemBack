@@ -12,7 +12,8 @@ vi.mock("../../src/config/env.js", () => ({
     RADIUS_VELOCITY_CUSTOMER_ID: "22716414390001",
   },
 }));
-vi.mock("../../src/config/logger.js", () => ({ logger: { warn: () => undefined, info: () => undefined, error: () => undefined } }));
+const warn = vi.hoisted(() => vi.fn());
+vi.mock("../../src/config/logger.js", () => ({ logger: { warn, info: () => undefined, error: () => undefined } }));
 const radiusAccessToken = vi.hoisted(() => vi.fn());
 vi.mock("../../src/services/radiusVelocity.service.js", () => ({ radiusAccessToken }));
 vi.mock("../../src/db/client.js", () => ({ db: {} }));
@@ -111,6 +112,19 @@ describe("asking Velocity", () => {
     expect((await fetchVelocityScores(FROM, TO, 1_000))?.size).toBe(1);
     expect(radiusAccessToken).toHaveBeenLastCalledWith({ fresh: true });
     expect(fetchMock.mock.calls[1]![1].headers.Authorization).toBe("Bearer new");
+  });
+
+  it("says in the log why Velocity refused, without any token", async () => {
+    warn.mockClear();
+    fetchMock.mockImplementation(async () => new Response('{"detail":"You do not have permission to perform this action.","token":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ"}', { status: 403, headers: { "content-type": "application/json", "www-authenticate": "Bearer realm=api" } }));
+    radiusAccessToken.mockResolvedValue("secret-session");
+    expect(await fetchVelocityScores(FROM, TO, 1_000)).toBeNull();
+    const [fields] = warn.mock.calls[0]!;
+    expect(fields.err).toContain("answered 403");
+    expect(fields.err).toContain("You do not have permission");
+    expect(fields.err).toContain("application/json");
+    expect(fields.err).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(fields.err).not.toContain("secret-session");
   });
 
   it("gives null — not an error — when Velocity is not configured, fails or is unreachable", async () => {

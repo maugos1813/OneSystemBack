@@ -28,6 +28,11 @@ export const vehicleRoadHourly = pgTable(
     overKm: doublePrecision("over_km").notNull(),
     /** Toll stations the route went through (an entry and its exit are two). */
     tollStations: integer("toll_stations").notNull().default(0),
+    /**
+     * Big drops of speed between two reports 20-40 s apart (the pace of a tracker that reports every 30 s): the nearest thing to a harsh
+     * braking such a tracker can show, and only an estimate. Null: the hour was stored before this was counted, and is read again.
+     */
+    hardDrops: integer("hard_drops"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.vehicleId, table.hour] })],

@@ -109,6 +109,22 @@ async function post(token: string, from: string, to: string): Promise<Response> 
 }
 
 /**
+ * What Velocity said when it refused, to find out why (a permission, an expired session, a changed endpoint): the start of its answer and
+ * the two headers that usually say. Anything that looks like a token is cut out, since this goes to the logs.
+ */
+async function refusalDetail(res: Response): Promise<string> {
+  const body = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
+  const parts = [`type ${res.headers.get("content-type") ?? "?"}`];
+  const authenticate = res.headers.get("www-authenticate");
+  if (authenticate) parts.push(`www-authenticate ${authenticate}`);
+  if (body) parts.push(`body ${body}`);
+  return parts
+    .join("; ")
+    .replace(/Bearer\s+\S+/gi, "Bearer …")
+    .replace(/[A-Za-z0-9._~+/=-]{40,}/g, "…");
+}
+
+/**
  * Velocity's scores for the days that contain `from`..`to`, by plate; null when Velocity is not configured or does not answer.
  * (Velocity scores whole calendar days, so a window of "the last 24 hours" covers yesterday and today.)
  */
@@ -124,7 +140,10 @@ export async function fetchVelocityScores(from: Date, to: Date, now: number = Da
     let res = await post(await radiusAccessToken(), dayFrom, dayTo);
     // The session may have expired: ask for a fresh one once.
     if (res.status === 401 || res.status === 403) res = await post(await radiusAccessToken({ fresh: true }), dayFrom, dayTo);
-    if (!res.ok) throw new Error(`Radius Velocity answered ${res.status}`);
+    if (!res.ok) {
+      const detail = await refusalDetail(res);
+      throw new Error(`Radius Velocity answered ${res.status}${detail ? ` (${detail})` : ""}`);
+    }
     const scores = parseVelocitySummary(await res.json());
     if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
     cache.set(key, { expiresAt: now + CACHE_TTL_MS, value: scores });
