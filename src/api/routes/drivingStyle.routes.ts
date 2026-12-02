@@ -71,6 +71,41 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  // One vehicle's own numbers. A /vehicles/:id route, so for OneSystec's people it is carried out on the client that owns the vehicle (the
+  // fleet-wide /driving-style is about the caller's own organization, which for OneSystec has none of the clients' vehicles).
+  app.get(
+    "/vehicles/:id/driving-style",
+    {
+      schema: {
+        tags: ["Driving"],
+        summary: "Puntajes de estilo de conducción de un vehículo",
+        security: AUTH,
+        querystring: queryDoc,
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = query.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+      if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+
+      const result = await getDrivingStyle({
+        orgId: request.user.orgId,
+        allowedArea: request.user.allowedArea,
+        vehicleId: vehicle.id,
+        days: parsed.data.days,
+        from: parsed.data.from,
+        speedLimitKmh: parsed.data.speedLimit,
+        useVehicleLimits: true,
+        preferVelocity: true,
+        useRoadLimits: true,
+        includeTolls: !request.apiKeyId && (await getUserModules(request.user.userId)).includes("peajes"),
+      });
+      return { ...result, rules: DRIVING_RULES };
+    },
+  );
+
   app.get(
     "/vehicles/:id/driving-style/incidents",
     {
